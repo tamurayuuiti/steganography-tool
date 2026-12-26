@@ -1,21 +1,23 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import {
-  calcMaxDataBytes,
-  embed,
-  verify,
-  formatBytes,
-  isValidImage,
-} from "@/steganography";
-import { countOpaquePixels, encodeUtf8 } from "@/utils/bitIO";
+import { runStegoTask } from "@/stego/client";
+import { calcCapacity } from "@/stego/format";
+import { packFile, type PackedPayload } from "@/stego/payload";
+import { countOpaquePixels } from "@/stego/scatter";
+import { formatBytes, isValidImage } from "@/utils/fileInfo";
 import { encodePng, readImagePixels } from "@/utils/imageFile";
+import { useAbortable } from "@/hooks/useAbortable";
 import { useImageSource } from "@/hooks/useImageSource";
 import { useObjectUrls } from "@/hooks/useObjectUrls";
 import { useProgress } from "@/hooks/useProgress";
 import { useStopwatch } from "@/hooks/useStopwatch";
 import type { PreviewClickHandler, TargetFileInfo } from "@/types";
 import FileDropZone from "./FileDropZone";
+import PasswordField from "./PasswordField";
 import ProgressBar from "./ProgressBar";
 import { Alert, Badge, Button, Card, SectionLabel, StepDots } from "./ui";
+
+/** 圧縮を試すために、メモリに読み込むファイルの大きさの上限 */
+const MAX_FILE_BYTES = 200 * 1024 * 1024;
 
 interface EmbedCardProps {
   /** プレビュー画像クリック時に拡大モーダルを開く */
@@ -62,12 +64,18 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
   const [targetFileInfo, setTargetFileInfo] = useState<TargetFileInfo | null>(
     null,
   );
+  // 圧縮済みの埋め込み内容。準備が終わるまでは null
+  const [payload, setPayload] = useState<PackedPayload | null>(null);
+  const [fileError, setFileError] = useState<string>("");
+  const [password, setPassword] = useState<string>("");
 
   // --- 進捗・結果の状態 ---
   const { progress, start, updatePercent, updateMessage, finish, stopRunning, reset } =
     useProgress();
   const [errorMessage, setErrorMessage] = useState<string>("");
   const [outputPreviewSrc, setOutputPreviewSrc] = useState<string>("");
+  const { begin: beginEmbedding, abort: abortEmbedding } = useAbortable();
+  const { begin: beginPacking } = useAbortable();
   const { createUrl, revokeAll } = useObjectUrls();
   const { elapsedTime, start: startStopwatch, stop: stopStopwatch } =
     useStopwatch();
@@ -79,11 +87,13 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
 
   // 新しい入力があった際に前回の処理結果・エラー表示をリセットする
   const resetResults = useCallback(() => {
+    abortEmbedding();
+    stopStopwatch();
     setOutputPreviewSrc("");
     setErrorMessage("");
     reset();
     revokeAll();
-  }, [reset, revokeAll]);
+  }, [abortEmbedding, stopStopwatch, reset, revokeAll]);
 
   // --- 画像アップロード処理 ---
   const handleImageUpload = useCallback(
@@ -97,23 +107,50 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
   );
 
   // --- 埋め込み対象ファイルのアップロード処理 ---
-  const handleFileUpload = useCallback((file: File) => {
-    resetResults();
-    setTargetFile(file);
-    setTargetFileInfo({ name: file.name, size: file.size, type: file.type });
-  }, [resetResults]);
+  const handleFileUpload = useCallback(
+    async (file: File) => {
+      resetResults();
+      const signal = beginPacking();
+      setTargetFile(file);
+      setTargetFileInfo({ name: file.name, size: file.size, type: file.type });
+      setPayload(null);
+      setFileError("");
+
+      if (file.size > MAX_FILE_BYTES) {
+        setFileError(
+          `ファイルが大きすぎます（${formatBytes(MAX_FILE_BYTES)} まで）。`,
+        );
+        return;
+      }
+      try {
+        const data = new Uint8Array(await file.arrayBuffer());
+        const packed = await packFile({ name: file.name, data });
+        if (!signal.aborted) setPayload(packed);
+      } catch (err) {
+        if (signal.aborted) return;
+        console.error(err);
+        setFileError(`「${file.name}」を読み込めませんでした。`);
+      }
+    },
+    [resetResults, beginPacking],
+  );
+
+  const handlePasswordChange = useCallback(
+    (value: string) => {
+      resetResults();
+      setPassword(value);
+    },
+    [resetResults],
+  );
 
   // 埋め込み可能容量を超えているかどうか
-  const maxDataBytes = calcMaxDataBytes(
-    opaquePixels,
-    targetFile ? encodeUtf8(targetFile.name).length : 0,
-  );
+  const capacityBytes = calcCapacity(opaquePixels);
   const isOverCapacity =
     isSourceImageLoaded &&
-    targetFile !== null &&
-    targetFile.size > maxDataBytes;
+    payload !== null &&
+    payload.bytes.length > capacityBytes;
   const isEmbedReady =
-    isSourceImageLoaded && targetFile !== null && !isOverCapacity;
+    isSourceImageLoaded && payload !== null && !isOverCapacity;
 
   // 現在の到達ステップ（StepDots表示用）: 1=画像待ち 2=ファイル待ち 3=実行可能/完了
   const currentStep = useMemo(() => {
@@ -125,44 +162,57 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
 
   // 容量使用率（メーター表示用、0-100にクランプ）
   const capacityUsagePercent =
-    maxDataBytes > 0 && targetFile
-      ? Math.min((targetFile.size / maxDataBytes) * 100, 100)
+    capacityBytes > 0 && payload
+      ? Math.min((payload.bytes.length / capacityBytes) * 100, 100)
       : 100;
 
   // --- 埋め込み実行処理 ---
   const startEmbedding = useCallback(async () => {
     const source = imgDataRef.current;
-    if (!source || !targetFile) return;
+    if (!source || !targetFile || !payload) return;
+    const signal = beginEmbedding();
 
     start("データを埋め込んでいます...");
     setErrorMessage("");
     startStopwatch();
 
     try {
-      // 1. ファイルをArrayBufferとして読み込む
-      const fileBuffer = await targetFile.arrayBuffer();
-      const fileBytes = new Uint8Array(fileBuffer);
-
-      // 2. 埋め込み処理（続けて別のファイルを埋め込めるよう、元のピクセルデータは残す）
-      const output = new ImageData(
-        new Uint8ClampedArray(source.data),
-        source.width,
-        source.height,
+      // 1. 埋め込み（プログレスバー: 0-60%）
+      const pixels = await runStegoTask(
+        "embed",
+        { pixels: source.data, payload, password },
+        signal,
+        (ratio) => updatePercent(ratio * 60),
       );
-      const fileNameBytes = encodeUtf8(targetFile.name);
-      await embed(output.data, fileNameBytes, fileBytes, updatePercent);
 
-      // 3. 検証（保存するPNGそのものを読み直し、元データと比較する）
-      updateMessage("正しく埋め込まれたか検証しています...");
-      const outputUrl = createUrl(await encodePng(output));
+      // 2. 検証（保存するPNGそのものを読み直し、元データと比較する。60-100%）
+      updatePercent(60);
+      updateMessage("正しく取り出せるか検証しています...");
+      const png = await encodePng(
+        new ImageData(pixels, source.width, source.height),
+      );
+      signal.throwIfAborted();
+      const outputUrl = createUrl(png);
       const saved = await readImagePixels(outputUrl);
-      await verify(saved.data, targetFile.name, fileBytes, updatePercent);
+      const isIntact = await runStegoTask(
+        "verify",
+        { pixels: saved.data, file: targetFile, password },
+        signal,
+        (ratio) => updatePercent(60 + ratio * 40),
+      );
+      if (!isIntact) {
+        throw new Error(
+          "検証エラー: 保存用の画像からデータを正しく取り出せませんでした。",
+        );
+      }
 
-      // 4. 完了処理
+      // 3. 完了処理
       stopStopwatch();
       finish("埋め込みが完了しました");
       setOutputPreviewSrc(outputUrl);
     } catch (err) {
+      // 入力が変わって中断した場合は、すでに表示をリセットしている
+      if (signal.aborted) return;
       stopStopwatch();
       const message = err instanceof Error ? err.message : String(err);
       setErrorMessage(message);
@@ -171,6 +221,9 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
     }
   }, [
     targetFile,
+    payload,
+    password,
+    beginEmbedding,
     imgDataRef,
     createUrl,
     start,
@@ -247,7 +300,7 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
             title={targetFile ? "別のファイルに変更する" : "ファイルをドラッグ＆ドロップ"}
             hint="どの形式のファイルでも隠せます"
             selectLabel="ファイルを選択"
-            onFileSelect={handleFileUpload}
+            onFileSelect={(file) => void handleFileUpload(file)}
             inputRef={fileInputRef}
             isFilled={targetFile !== null}
           >
@@ -263,12 +316,18 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
             )}
           </FileDropZone>
 
+          {fileError && (
+            <div className="mt-2.5">
+              <Alert tone="rose">{fileError}</Alert>
+            </div>
+          )}
+
           {/* 容量メーター */}
-          {isSourceImageLoaded && targetFile && (
+          {isSourceImageLoaded && payload && (
             <div className="mt-3 rounded-lg bg-plate-50 px-3.5 py-3 dark:bg-plate-800/60">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-plate-600 dark:text-plate-400">
-                  容量使用率
+                  容量使用率{payload.compressed && "（圧縮後）"}
                 </span>
                 <span
                   className={`font-mono font-medium ${
@@ -277,7 +336,8 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
                       : "text-plate-700 dark:text-plate-300"
                   }`}
                 >
-                  {formatBytes(targetFile.size)} / {formatBytes(maxDataBytes)}
+                  {formatBytes(payload.bytes.length)} /{" "}
+                  {formatBytes(capacityBytes)}
                 </span>
               </div>
               <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-plate-200 dark:bg-plate-700">
@@ -294,7 +354,7 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
           {isOverCapacity && (
             <div className="mt-2.5">
               <Alert tone="rose">
-                容量オーバーです。より大きな画像を使用するか、ファイルを圧縮してください。
+                容量オーバーです。より大きな画像を使用するか、ファイルを小さくしてください。
                 {hasTransparency &&
                   "画像の透明・半透明の部分には埋め込めません。"}
               </Alert>
@@ -304,6 +364,14 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
 
         {/* ステップ3: 実行・結果 */}
         <section className="border-t border-plate-100 pt-5 dark:border-plate-700">
+          <div className="mb-5">
+            <PasswordField
+              label="パスワード（任意）"
+              hint="設定すると、同じパスワードを入力した人だけが取り出せます。忘れると取り出せません。"
+              value={password}
+              onChange={handlePasswordChange}
+            />
+          </div>
           <Button
             size="lg"
             disabled={!isEmbedReady || progress.isRunning}

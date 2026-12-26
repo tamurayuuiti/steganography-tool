@@ -1,9 +1,11 @@
 import { useCallback, useMemo, useRef, useState } from "react";
+import { runStegoTask } from "@/stego/client";
 import {
-  extract,
   formatExtractedSize,
+  getExtension,
   getPreviewKind,
-} from "@/steganography";
+} from "@/utils/fileInfo";
+import { useAbortable } from "@/hooks/useAbortable";
 import { useImageSource } from "@/hooks/useImageSource";
 import { useObjectUrls } from "@/hooks/useObjectUrls";
 import { useProgress } from "@/hooks/useProgress";
@@ -14,6 +16,7 @@ import {
 } from "@/utils/imageFile";
 import type { ExtractedFile, PreviewClickHandler } from "@/types";
 import FileDropZone from "./FileDropZone";
+import PasswordField from "./PasswordField";
 import ProgressBar from "./ProgressBar";
 import { Alert, Badge, Button, Card, SectionLabel, StepDots } from "./ui";
 
@@ -38,8 +41,16 @@ function ExtractCard({ onPreviewClick }: ExtractCardProps) {
   } = useImageSource({ onError: (message) => setImageError(message) });
 
   // --- 抽出関連の状態 ---
-  const { progress: extractProgress, start, update, stopRunning, reset } =
-    useProgress();
+  const [password, setPassword] = useState<string>("");
+  const { begin: beginExtraction, abort: abortExtraction } = useAbortable();
+  const {
+    progress: extractProgress,
+    start,
+    updatePercent,
+    finish,
+    stopRunning,
+    reset,
+  } = useProgress();
   const [extractError, setExtractError] = useState<string>("");
   const [extractedFile, setExtractedFile] = useState<ExtractedFile | null>(
     null,
@@ -58,6 +69,7 @@ function ExtractCard({ onPreviewClick }: ExtractCardProps) {
 
   // --- 抽出: 結果のリセット ---
   const resetExtractResults = useCallback(() => {
+    abortExtraction();
     reset();
     setExtractError("");
     setExtractedFile(null);
@@ -66,7 +78,7 @@ function ExtractCard({ onPreviewClick }: ExtractCardProps) {
     setExtractedTextPreview("");
     setIsCopied(false);
     revokeAll();
-  }, [reset, revokeAll]);
+  }, [abortExtraction, reset, revokeAll]);
 
   // --- 抽出: 画像アップロード処理 ---
   const handleExtractImageUpload = useCallback(
@@ -93,19 +105,25 @@ function ExtractCard({ onPreviewClick }: ExtractCardProps) {
       return;
     }
 
+    resetExtractResults();
+    const signal = beginExtraction();
     start("データを探しています...");
-    setExtractError("");
 
     try {
-      const result = await extract(imgData.data, (percent) => {
-        update({
-          percent,
-          message: percent === 100 ? "見つかりました" : "データを探しています...",
-        });
-      });
+      const { name, data } = await runStegoTask(
+        "reveal",
+        { pixels: imgData.data, password },
+        signal,
+        (ratio) => updatePercent(ratio * 100),
+      );
+      const result: ExtractedFile = {
+        name,
+        extension: getExtension(name),
+        blob: new Blob([data]),
+      };
 
       setExtractedFile(result);
-      stopRunning();
+      finish("見つかりました");
 
       // 抽出結果の形式に応じたプレビュー（画像/音声URL・テキスト内容・画像寸法）を生成する
       const kind = getPreviewKind(result.extension);
@@ -116,19 +134,33 @@ function ExtractCard({ onPreviewClick }: ExtractCardProps) {
 
         if (kind === "image") {
           const { width, height } = await loadImageDimensions(objectUrl);
+          if (signal.aborted) return;
           setExtractedImageDimensions(formatImageDimensions(width, height));
         }
       } else if (kind === "text") {
         const text = await readBlobAsText(result.blob);
+        if (signal.aborted) return;
         setExtractedTextPreview(text);
       }
     } catch (err) {
+      // 入力が変わって中断した場合は、すでに表示をリセットしている
+      if (signal.aborted) return;
       const message = err instanceof Error ? err.message : String(err);
       setExtractError(message);
       stopRunning();
       console.error(err);
     }
-  }, [extractImgDataRef, start, update, stopRunning, createUrl]);
+  }, [
+    extractImgDataRef,
+    password,
+    resetExtractResults,
+    beginExtraction,
+    start,
+    updatePercent,
+    finish,
+    stopRunning,
+    createUrl,
+  ]);
 
   // --- 抽出: ダウンロード処理 ---
   const downloadExtractedFile = useCallback(() => {
@@ -204,6 +236,14 @@ function ExtractCard({ onPreviewClick }: ExtractCardProps) {
           }`}
         >
           <SectionLabel index={2}>抽出</SectionLabel>
+          <div className="mb-5">
+            <PasswordField
+              label="パスワード"
+              hint="パスワード付きで隠した画像の場合だけ入力してください。"
+              value={password}
+              onChange={setPassword}
+            />
+          </div>
           <Button
             size="lg"
             disabled={!isExtractReady || extractProgress.isRunning}

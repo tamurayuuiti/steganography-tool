@@ -13,9 +13,6 @@ export const INITIAL_PROGRESS: ProgressState = {
   isRunning: false,
 };
 
-/** 進捗を 0-100 の範囲で通知するコールバック（埋め込み・検証・抽出処理で共有） */
-export type ProgressCallback = (percent: number) => void;
-
 /**
  * 抽出結果として復元されるファイル情報。
  */
