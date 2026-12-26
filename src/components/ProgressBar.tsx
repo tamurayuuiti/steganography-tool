@@ -1,4 +1,4 @@
-import type { ProgressState } from "../types";
+import type { ProgressState } from "@/types";
 import { Spinner } from "./ui";
 
 interface ProgressBarProps {

@@ -33,23 +33,21 @@
   --color-rose-600: #c43e51;
 }
 
-* {
-  box-sizing: border-box;
-}
+/* 必ず @layer の中に書く。外に書くと Tailwind のクラスより優先されてしまう。 */
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100dvh;
+  }
 
-html,
-body,
-#root {
-  min-height: 100dvh;
-}
-
-body {
-  margin: 0;
-  font-family:
-    "Inter",
-    -apple-system,
-    "Hiragino Sans",
-    "Hiragino Kaku Gothic ProN",
-    "Noto Sans JP",
-    sans-serif;
+  body {
+    font-family:
+      "Inter",
+      -apple-system,
+      "Hiragino Sans",
+      "Hiragino Kaku Gothic ProN",
+      "Noto Sans JP",
+      sans-serif;
+  }
 }

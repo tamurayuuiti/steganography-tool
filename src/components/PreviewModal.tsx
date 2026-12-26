@@ -3,13 +3,11 @@ import { useEffect } from "react";
 interface PreviewModalProps {
   /** 表示する画像のsrc。空文字なら非表示 */
   src: string;
-  /** 画像の説明（任意。「元画像」「埋め込み後」などの見出し） */
-  caption?: string;
   onClose: () => void;
 }
 
 /** 画像クリック時の拡大表示モーダル（埋め込み・抽出の両プレビューから共有） */
-function PreviewModal({ src, caption, onClose }: PreviewModalProps) {
+function PreviewModal({ src, onClose }: PreviewModalProps) {
   useEffect(() => {
     if (!src) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -43,13 +41,10 @@ function PreviewModal({ src, caption, onClose }: PreviewModalProps) {
       </button>
       <img
         src={src}
-        alt={caption ?? "拡大画像"}
+        alt="拡大画像"
         onClick={(e) => e.stopPropagation()}
         className="max-h-[85vh] max-w-full cursor-default rounded-lg shadow-[0_0_40px_rgba(0,0,0,0.5)]"
       />
-      {caption && (
-        <p className="text-sm font-medium text-white/70">{caption}</p>
-      )}
     </div>
   );
 }

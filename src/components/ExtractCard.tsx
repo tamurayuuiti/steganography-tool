@@ -3,16 +3,16 @@ import {
   extract,
   formatExtractedSize,
   getPreviewKind,
-} from "../steganography";
-import { useImageSource } from "../hooks/useImageSource";
-import { useObjectUrls } from "../hooks/useObjectUrls";
-import { useProgress } from "../hooks/useProgress";
+} from "@/steganography";
+import { useImageSource } from "@/hooks/useImageSource";
+import { useObjectUrls } from "@/hooks/useObjectUrls";
+import { useProgress } from "@/hooks/useProgress";
 import {
   formatImageDimensions,
   loadImageDimensions,
   readBlobAsText,
-} from "../utils/imageFile";
-import type { ExtractedFile, PreviewClickHandler } from "../types";
+} from "@/utils/imageFile";
+import type { ExtractedFile, PreviewClickHandler } from "@/types";
 import FileDropZone from "./FileDropZone";
 import ProgressBar from "./ProgressBar";
 import { Alert, Badge, Button, Card, SectionLabel, StepDots } from "./ui";
@@ -28,13 +28,14 @@ interface ExtractCardProps {
  * 中間ステップを省いた構成にする）。
  */
 function ExtractCard({ onPreviewClick }: ExtractCardProps) {
+  const [imageError, setImageError] = useState<string>("");
   const {
     fileName: extractImageName,
     isLoaded: isExtractReady,
     canvasRef: extractCanvasRef,
     imageDataRef: extractImgDataRef,
     loadFile: loadExtractImage,
-  } = useImageSource();
+  } = useImageSource({ onError: (message) => setImageError(message) });
 
   // --- 抽出関連の状態 ---
   const { progress: extractProgress, start, update, stopRunning, reset } =
@@ -71,6 +72,7 @@ function ExtractCard({ onPreviewClick }: ExtractCardProps) {
   const handleExtractImageUpload = useCallback(
     (file: File) => {
       resetExtractResults();
+      setImageError("");
       void loadExtractImage(file);
     },
     [resetExtractResults, loadExtractImage],
@@ -132,9 +134,12 @@ function ExtractCard({ onPreviewClick }: ExtractCardProps) {
   const downloadExtractedFile = useCallback(() => {
     if (!extractedFile) return;
     const link = document.createElement("a");
-    const objectUrl = createUrl(extractedFile.blob);
+    // 種類を指定しないと、拡張子のないファイル名にブラウザが拡張子を補うことがある
+    const objectUrl = createUrl(
+      new Blob([extractedFile.blob], { type: "application/octet-stream" }),
+    );
     link.href = objectUrl;
-    link.download = `${extractedFile.name}.${extractedFile.extension}`;
+    link.download = extractedFile.name;
     link.click();
   }, [extractedFile, createUrl]);
 
@@ -185,6 +190,11 @@ function ExtractCard({ onPreviewClick }: ExtractCardProps) {
               </p>
             )}
           </FileDropZone>
+          {imageError && (
+            <div className="mt-2.5">
+              <Alert tone="rose">{imageError}</Alert>
+            </div>
+          )}
         </section>
 
         {/* ステップ2: 実行・結果 */}
@@ -218,9 +228,7 @@ function ExtractCard({ onPreviewClick }: ExtractCardProps) {
             <SectionLabel index={3}>見つかったファイル</SectionLabel>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Badge tone="teal">
-                {extractedFile.name}.{extractedFile.extension}
-              </Badge>
+              <Badge tone="teal">{extractedFile.name}</Badge>
               <Badge>{formatExtractedSize(extractedFile.blob.size)}</Badge>
               {extractedImageDimensions && (
                 <Badge>{extractedImageDimensions}</Badge>
@@ -259,8 +267,8 @@ function ExtractCard({ onPreviewClick }: ExtractCardProps) {
               )}
               {previewKind === "unsupported" && (
                 <Alert tone="amber">
-                  このファイル形式（{extractedFile.extension}）はプレビュー
-                  に対応していません。ダウンロードして確認してください。
+                  このファイル形式（{extractedFile.extension || "拡張子なし"}
+                  ）はプレビューに対応していません。ダウンロードして確認してください。
                 </Alert>
               )}
             </div>

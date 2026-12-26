@@ -20,7 +20,9 @@ export type ProgressCallback = (percent: number) => void;
  * 抽出結果として復元されるファイル情報。
  */
 export interface ExtractedFile {
+  /** 拡張子を含むファイル名 */
   name: string;
+  /** 拡張子（ない場合は空文字） */
   extension: string;
   blob: Blob;
 }
