@@ -24,11 +24,6 @@ export function useProgress() {
     setProgress((prev) => ({ ...prev, message }));
   }, []);
 
-  /** 任意のフィールドをまとめて更新する */
-  const update = useCallback((patch: Partial<ProgressState>) => {
-    setProgress((prev) => ({ ...prev, ...patch }));
-  }, []);
-
   /** 完了状態にする（percent=100, isRunning=false） */
   const finish = useCallback((message: string) => {
     setProgress((prev) => ({
@@ -54,7 +49,6 @@ export function useProgress() {
     start,
     updatePercent,
     updateMessage,
-    update,
     finish,
     stopRunning,
     reset,
