@@ -1,17 +1,18 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import {
   calcMaxDataBytes,
-  ensureCapacity,
   embed,
   verify,
   formatBytes,
   isValidImage,
-  encodeUtf8,
-} from "../steganography";
-import { useImageSource } from "../hooks/useImageSource";
-import { useProgress } from "../hooks/useProgress";
-import { useStopwatch } from "../hooks/useStopwatch";
-import type { PreviewClickHandler, TargetFileInfo } from "../types";
+} from "@/steganography";
+import { countOpaquePixels, encodeUtf8 } from "@/utils/bitIO";
+import { encodePng, readImagePixels } from "@/utils/imageFile";
+import { useImageSource } from "@/hooks/useImageSource";
+import { useObjectUrls } from "@/hooks/useObjectUrls";
+import { useProgress } from "@/hooks/useProgress";
+import { useStopwatch } from "@/hooks/useStopwatch";
+import type { PreviewClickHandler, TargetFileInfo } from "@/types";
 import FileDropZone from "./FileDropZone";
 import ProgressBar from "./ProgressBar";
 import { Alert, Badge, Button, Card, SectionLabel, StepDots } from "./ui";
@@ -28,8 +29,11 @@ interface EmbedCardProps {
  */
 function EmbedCard({ onPreviewClick }: EmbedCardProps) {
   // --- 画像関連の状態 ---
+  const [imageError, setImageError] = useState<string>("");
   const [originalPreviewSrc, setOriginalPreviewSrc] = useState<string>("");
-  const [maxDataBytes, setMaxDataBytes] = useState<number>(0);
+  // 埋め込みに使える（完全に不透明な）画素の数
+  const [opaquePixels, setOpaquePixels] = useState<number>(0);
+  const [hasTransparency, setHasTransparency] = useState<boolean>(false);
 
   const {
     fileName: imageFileName,
@@ -43,7 +47,13 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
       "対応していない画像形式です。PNG, JPG, HEIFを使用してください。",
     onLoaded: (dataUrl, imgData) => {
       setOriginalPreviewSrc(dataUrl);
-      setMaxDataBytes(calcMaxDataBytes(imgData.width, imgData.height));
+      const opaque = countOpaquePixels(imgData.data);
+      setOpaquePixels(opaque);
+      setHasTransparency(opaque < imgData.width * imgData.height);
+    },
+    onError: (message) => {
+      setOriginalPreviewSrc("");
+      setImageError(message);
     },
   });
 
@@ -58,6 +68,7 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
     useProgress();
   const [errorMessage, setErrorMessage] = useState<string>("");
   const [outputPreviewSrc, setOutputPreviewSrc] = useState<string>("");
+  const { createUrl, revokeAll } = useObjectUrls();
   const { elapsedTime, start: startStopwatch, stop: stopStopwatch } =
     useStopwatch();
 
@@ -71,12 +82,14 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
     setOutputPreviewSrc("");
     setErrorMessage("");
     reset();
-  }, [reset]);
+    revokeAll();
+  }, [reset, revokeAll]);
 
   // --- 画像アップロード処理 ---
   const handleImageUpload = useCallback(
     (file: File) => {
       resetResults();
+      setImageError("");
       originalFileNameRef.current = file.name;
       void loadSourceImage(file);
     },
@@ -91,7 +104,14 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
   }, [resetResults]);
 
   // 埋め込み可能容量を超えているかどうか
-  const isOverCapacity = targetFile !== null && targetFile.size > maxDataBytes;
+  const maxDataBytes = calcMaxDataBytes(
+    opaquePixels,
+    targetFile ? encodeUtf8(targetFile.name).length : 0,
+  );
+  const isOverCapacity =
+    isSourceImageLoaded &&
+    targetFile !== null &&
+    targetFile.size > maxDataBytes;
   const isEmbedReady =
     isSourceImageLoaded && targetFile !== null && !isOverCapacity;
 
@@ -107,12 +127,12 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
   const capacityUsagePercent =
     maxDataBytes > 0 && targetFile
       ? Math.min((targetFile.size / maxDataBytes) * 100, 100)
-      : 0;
+      : 100;
 
   // --- 埋め込み実行処理 ---
   const startEmbedding = useCallback(async () => {
-    const imgData = imgDataRef.current;
-    if (!imgData || !targetFile) return;
+    const source = imgDataRef.current;
+    if (!source || !targetFile) return;
 
     start("データを埋め込んでいます...");
     setErrorMessage("");
@@ -123,35 +143,25 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
       const fileBuffer = await targetFile.arrayBuffer();
       const fileBytes = new Uint8Array(fileBuffer);
 
-      // 2. メタデータの作成
-      // 構造: [NameLen(16bit)][NameBytes][DataLen(32bit)][DataBytes]
-      const fileNameBytes = encodeUtf8(targetFile.name);
-
-      ensureCapacity(
-        imgData.width,
-        imgData.height,
-        fileNameBytes.length,
-        fileBytes.length,
+      // 2. 埋め込み処理（続けて別のファイルを埋め込めるよう、元のピクセルデータは残す）
+      const output = new ImageData(
+        new Uint8ClampedArray(source.data),
+        source.width,
+        source.height,
       );
+      const fileNameBytes = encodeUtf8(targetFile.name);
+      await embed(output.data, fileNameBytes, fileBytes, updatePercent);
 
-      // 3. 埋め込み処理 (Chunking for UI responsiveness)
-      await embed(imgData.data, fileNameBytes, fileBytes, updatePercent);
-
-      // 4. 検証 (埋め込んだデータを読み出して比較)
+      // 3. 検証（保存するPNGそのものを読み直し、元データと比較する）
       updateMessage("正しく埋め込まれたか検証しています...");
-      await verify(imgData.data, fileNameBytes, fileBytes, updatePercent);
+      const outputUrl = createUrl(await encodePng(output));
+      const saved = await readImagePixels(outputUrl);
+      await verify(saved.data, targetFile.name, fileBytes, updatePercent);
 
-      // 5. 完了処理
+      // 4. 完了処理
       stopStopwatch();
       finish("埋め込みが完了しました");
-
-      // 結果をCanvasに反映してプレビュー表示
-      const canvas = canvasRef.current;
-      const ctx = canvas?.getContext("2d");
-      if (canvas && ctx) {
-        ctx.putImageData(imgData, 0, 0);
-        setOutputPreviewSrc(canvas.toDataURL());
-      }
+      setOutputPreviewSrc(outputUrl);
     } catch (err) {
       stopStopwatch();
       const message = err instanceof Error ? err.message : String(err);
@@ -162,7 +172,7 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
   }, [
     targetFile,
     imgDataRef,
-    canvasRef,
+    createUrl,
     start,
     updatePercent,
     updateMessage,
@@ -219,6 +229,11 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
               </p>
             )}
           </FileDropZone>
+          {imageError && (
+            <div className="mt-2.5">
+              <Alert tone="rose">{imageError}</Alert>
+            </div>
+          )}
         </section>
 
         {/* ステップ2: 対象ファイル */}
@@ -249,7 +264,7 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
           </FileDropZone>
 
           {/* 容量メーター */}
-          {maxDataBytes > 0 && targetFile && (
+          {isSourceImageLoaded && targetFile && (
             <div className="mt-3 rounded-lg bg-plate-50 px-3.5 py-3 dark:bg-plate-800/60">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-plate-600 dark:text-plate-400">
@@ -280,6 +295,8 @@ function EmbedCard({ onPreviewClick }: EmbedCardProps) {
             <div className="mt-2.5">
               <Alert tone="rose">
                 容量オーバーです。より大きな画像を使用するか、ファイルを圧縮してください。
+                {hasTransparency &&
+                  "画像の透明・半透明の部分には埋め込めません。"}
               </Alert>
             </div>
           )}

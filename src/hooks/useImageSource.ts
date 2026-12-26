@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { drawImageToCanvas, loadImageFromFile } from "../utils/imageFile";
+import { drawImageToCanvas, loadImageFromFile } from "@/utils/imageFile";
 
 interface UseImageSourceOptions {
   /** 読み込み済み画像が対応形式かを検証する（未指定なら検証しない） */
@@ -8,6 +8,8 @@ interface UseImageSourceOptions {
   validationErrorMessage?: string;
   /** 読み込み完了時に呼ばれる（dataUrl: Canvas描画前のData URL, imgData: 取得結果） */
   onLoaded?: (dataUrl: string, imgData: ImageData) => void;
+  /** 画像を読み込めなかったときに、表示用のメッセージとともに呼ばれる */
+  onError?: (message: string) => void;
 }
 
 /**
@@ -22,6 +24,7 @@ export function useImageSource({
   validate,
   validationErrorMessage,
   onLoaded,
+  onError,
 }: UseImageSourceOptions = {}) {
   const [fileName, setFileName] = useState<string>("");
   const [isLoaded, setIsLoaded] = useState<boolean>(false);
@@ -41,19 +44,27 @@ export function useImageSource({
       imageDataRef.current = null;
       setFileName(`選択中: ${file.name}`);
 
-      const { dataUrl, image } = await loadImageFromFile(file);
+      try {
+        const { dataUrl, image } = await loadImageFromFile(file);
 
-      const canvas = canvasRef.current;
-      if (!canvas) return;
+        const canvas = canvasRef.current;
+        if (!canvas) return;
 
-      const imgData = drawImageToCanvas(image, canvas);
-      if (!imgData) return;
+        const imgData = drawImageToCanvas(image, canvas);
+        if (!imgData) throw new Error("Canvas を利用できません");
 
-      imageDataRef.current = imgData;
-      setIsLoaded(true);
-      onLoaded?.(dataUrl, imgData);
+        imageDataRef.current = imgData;
+        setIsLoaded(true);
+        onLoaded?.(dataUrl, imgData);
+      } catch (err) {
+        console.error(err);
+        setFileName("");
+        onError?.(
+          `「${file.name}」を読み込めませんでした。ブラウザが対応していない形式か、ファイルが壊れているか、画像が大きすぎる可能性があります。`,
+        );
+      }
     },
-    [validate, validationErrorMessage, onLoaded],
+    [validate, validationErrorMessage, onLoaded, onError],
   );
 
   return {

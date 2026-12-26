@@ -3,6 +3,16 @@
  * React非依存の処理をここに集約する。
  */
 
+/** URL から画像を読み込む */
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("画像の読み込みに失敗しました"));
+    img.src = src;
+  });
+}
+
 /**
  * File（画像）を読み込み、Data URLとHTMLImageElementを取得する。
  * FileReader → Image のロード待ちを Promise でまとめたもの。
@@ -48,7 +58,34 @@ export function drawImageToCanvas(
 }
 
 /**
- * Blob を Data URL として読み込む（テキストプレビュー等に利用）。
+ * ピクセルデータをPNGに書き出す。
+ */
+export function encodePng(imageData: ImageData): Promise<Blob> {
+  const canvas = document.createElement("canvas");
+  canvas.width = imageData.width;
+  canvas.height = imageData.height;
+  canvas.getContext("2d")?.putImageData(imageData, 0, 0);
+
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error("画像の書き出しに失敗しました"));
+    }, "image/png");
+  });
+}
+
+/**
+ * Object URL の画像を読み込み、ピクセルデータを取得する。
+ */
+export async function readImagePixels(objectUrl: string): Promise<ImageData> {
+  const image = await loadImage(objectUrl);
+  const imageData = drawImageToCanvas(image, document.createElement("canvas"));
+  if (!imageData) throw new Error("画像の読み込みに失敗しました");
+  return imageData;
+}
+
+/**
+ * Blob をテキストとして読み込む（テキストプレビュー等に利用）。
  */
 export function readBlobAsText(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -69,15 +106,11 @@ export function readBlobAsText(blob: Blob): Promise<string> {
 /**
  * Object URL から画像を読み込み、寸法情報を取得する。
  */
-export function loadImageDimensions(
+export async function loadImageDimensions(
   objectUrl: string,
 ): Promise<{ width: number; height: number }> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve({ width: img.width, height: img.height });
-    img.onerror = () => reject(new Error("画像の読み込みに失敗しました"));
-    img.src = objectUrl;
-  });
+  const { width, height } = await loadImage(objectUrl);
+  return { width, height };
 }
 
 /**

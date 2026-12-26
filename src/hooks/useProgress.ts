@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { INITIAL_PROGRESS, type ProgressState } from "../types";
+import { INITIAL_PROGRESS, type ProgressState } from "@/types";
 
 /**
  * 進捗状態（ProgressState）の管理Hook。

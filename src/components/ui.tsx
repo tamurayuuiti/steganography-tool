@@ -50,7 +50,7 @@ export function SectionLabel({
 }
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: "primary" | "secondary" | "ghost";
+  variant?: "primary" | "secondary";
   size?: "md" | "lg";
 }
 
@@ -70,8 +70,6 @@ export function Button({
       "bg-plate-900 text-white hover:bg-plate-800 active:bg-plate-950 dark:bg-amber-500 dark:text-plate-950 dark:hover:bg-amber-400",
     secondary:
       "bg-plate-100 text-plate-800 hover:bg-plate-200 dark:bg-plate-700 dark:text-plate-100 dark:hover:bg-plate-600",
-    ghost:
-      "bg-transparent text-plate-600 hover:bg-plate-100 dark:text-plate-300 dark:hover:bg-plate-800",
   };
 
   return (
@@ -136,23 +134,6 @@ export function Spinner({ className = "" }: { className?: string }) {
     <span
       className={`inline-block h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-current/20 border-t-current ${className}`}
     />
-  );
-}
-
-export function Tooltip({
-  label,
-  children,
-}: {
-  label: string;
-  children: ReactNode;
-}) {
-  return (
-    <span className="group relative inline-flex">
-      {children}
-      <span className="pointer-events-none absolute bottom-full left-1/2 mb-2 -translate-x-1/2 scale-95 rounded-lg bg-plate-900 px-2.5 py-1.5 text-xs whitespace-nowrap text-white opacity-0 shadow-lg transition-all duration-100 group-hover:scale-100 group-hover:opacity-100 dark:bg-plate-100 dark:text-plate-900">
-        {label}
-      </span>
-    </span>
   );
 }
 
